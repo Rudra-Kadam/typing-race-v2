@@ -126,6 +126,7 @@ interface Passage {
   title: string;       // short display name shown in passage lists
   text: string;        // single line, no newlines, ASCII printable only
   tags: string[];      // e.g. ["home-row", "level-1", "a", "s", "d"]
+  band: 1 | 4 | 7;     // level-band start: 1 = levels 1–3, 4 = levels 4–6, 7 = levels 7–10
   wordCount: number;   // cached at build time
 }
 
@@ -193,7 +194,18 @@ interface Ghost {
   events: GhostEvent[];
 }
 
-// ── Missions ─────────────────────────────────────────────────────────────────
+// ── Nitro state ───────────────────────────────────────────────────────────────
+
+interface NitroState {
+  streak: number;        // consecutive error-free words completed
+  wordClean: boolean;    // no errors in the current (incomplete) word
+  active: boolean;       // nitro boost is currently running
+  remainingMs: number;   // ms left on current boost animation
+}
+
+// updateNitroStreak(state: NitroState, event: KeystrokeEvent, passage: string): NitroState
+// Returns a new NitroState. fired = (active was just set to true this call).
+// First key's elapsedMs is measured from Go (elapsedMs in KeystrokeEvent).
 
 type FingerMap = Record<
   | 'left-pinky' | 'left-ring' | 'left-middle' | 'left-index' | 'left-thumb'
@@ -230,7 +242,7 @@ interface PlayerProgress {
   storageVersion: number;
   profileId: string;
   level: number;                              // 1–10
-  consecutiveThreeStarStreak: number;         // counts only current-band runs; resets on non-3-star current-band run
+  consecutiveThreeStarStreak: number;         // counts only current-band runs; resets on non-3-star current-band run; resets to 0 on level-up
   summaries: RunSummary[];                    // capped at 50; free-race and mission runs only
   ghosts: Record<string, Ghost>;
   missionStars: Record<string, 0 | 1 | 2 | 3>;
@@ -240,6 +252,38 @@ interface PlayerProgress {
   }>;
   placementComplete: boolean;
 }
+
+// ── completeRun ───────────────────────────────────────────────────────────────
+
+// Pure function that owns all post-run state transitions.
+// Called by the race screen after FINISHED for free-race and mission runs only.
+// Returns updated progress and computed result flags.
+interface CompleteRunResult {
+  progress: PlayerProgress;   // updated copy (do not mutate input)
+  stars: 0 | 1 | 2 | 3;
+  newBest: boolean;           // true iff run.wpm > previous passageBests[id].bestWpm AND a previous best existed
+  levelUp: boolean;           // true iff level was incremented
+  updatedGhost: Ghost | null; // non-null iff ghost was replaced
+}
+
+// completeRun(
+//   progress: PlayerProgress,
+//   run: RunSummary,
+//   passage: Passage,
+//   levelConfigs: LevelConfig[],
+//   keystrokes: KeystrokeEvent[],     // full list; used to build ghost; discarded after
+//   missionDef?: MissionDef
+// ): CompleteRunResult
+//
+// Step order inside completeRun:
+//   1. evaluateStars (displayed WPM/accuracy)
+//   2. newBest check against passageBests
+//   3. update passageBests (bestWpm and bestStars where strictly greater)
+//   4. append run to summaries; evict oldest if > 50
+//   5. updateStreak; shouldLevelUp → if true: level++, streak = 0
+//   6. buildGhost / shouldReplaceGhost → update ghosts if faster
+//   7. if missionDef and stars > missionStars[id]: update missionStars[id]
+//   8. return { progress (new copy), stars, newBest, levelUp, updatedGhost }
 ```
 
 ---
