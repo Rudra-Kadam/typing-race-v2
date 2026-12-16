@@ -6,13 +6,15 @@
 
 ## Definitions
 
-- **WPM** — (correct characters typed ÷ 5) ÷ elapsed minutes, where elapsed time starts at Go.
-- **Accuracy** — correct keystrokes ÷ total keystrokes. Every wrong keypress counts permanently; Backspace is ignored.
+- **WPM** — (correct characters typed ÷ 5) ÷ elapsed minutes, rounded to the nearest whole number. Elapsed time starts at Go.
+- **Accuracy** — correct keystrokes ÷ total keystrokes, rounded to the nearest whole-number percentage. Every wrong keypress counts permanently; Backspace is ignored.
 - **Go** — the moment the 3-2-1-Go countdown ends and the race clock starts.
 - **Correct character** — the character at the current passage position, matched case-sensitively against `event.key`.
 - **Run** — one complete attempt at a passage, from Go to the final correct character.
 - **Ghost** — a replay of the player's best run on a passage, stored as timestamped correct-keystroke events.
-- **Level** — a number from 1 to 10 representing the player's current skill, used to set star targets.
+- **Level** — an integer 1–10 representing the player's current skill, used to set star speed targets and to gate passage and mission availability.
+- **trackHeight** — the pixel distance between the centre of the car at the start position (canvas bottom) and the centre of the car at the finish position (canvas top). Car canvas Y = `startY − (charProgress / totalChars) × trackHeight`.
+- **Definition of done (per task)** — all Vitest tests pass; ESLint and the TypeScript compiler report zero errors; `npm run build` succeeds; README, `docs/architecture.md`, and `CHANGELOG.md` are updated to reflect the change.
 
 ---
 
@@ -21,309 +23,460 @@
 The following are explicitly excluded and must not be built:
 
 - Multiplayer of any kind (friend rooms, class races, live leaderboards).
-- User accounts, server-side storage, or any network request during gameplay.
-- Touch or mobile input; the game is desktop/laptop with a physical keyboard only.
+- User accounts, server-side storage, or any network request during or after gameplay.
+- Touch or mobile input; v1 is desktop/laptop with a physical keyboard only.
 - Paid features, loot boxes, or advertising.
 - Free-text chat.
 - Collection, transmission, or storage of personal data beyond a local nickname.
 - Backend, database, or server of any kind.
+- Sound or music.
+- Languages other than English; keyboard layouts other than QWERTY.
 
 ---
 
 ## 1. Platform and device
 
-**REQ-01** — When the game loads on a touch-only device (detected as `navigator.maxTouchPoints > 0` and `hover: none`), the application displays a full-screen message: "Typing Race needs a physical keyboard. Please open it on a laptop or desktop." No other game content is shown.
+**REQ-01** — v1 targets English-language QWERTY keyboard users on desktop or laptop. The game is not designed for touch devices, non-QWERTY layouts, or non-Latin scripts.
 
-*Acceptance:* Simulating a touch-only user-agent in devtools causes only the interstitial to render; no game UI is visible.
+*Acceptance:* Documentation and UI copy state the QWERTY/desktop requirement clearly.
 
-**REQ-02** — The game runs in a modern desktop browser (Chrome, Firefox, Edge, Safari — latest stable) without installation, plugins, or server-side code.
+**REQ-02** — When the game loads on a touch-only device (detected as `navigator.maxTouchPoints > 0` and CSS `hover: none`), the application displays a dismissible warning: "Typing Race works best with a physical keyboard. You may continue anyway, but some features may not work as expected." The warning includes a "Continue anyway" button that dismisses it and shows the full game.
 
-*Acceptance:* `npm run build` produces a static bundle that loads and plays correctly when served with `npx serve dist`.
+*Acceptance:* Simulating a touch-only device in devtools shows the warning overlay; clicking "Continue anyway" dismisses it and renders the home screen.
+
+**REQ-03** — The game runs in the last two major versions of Chrome, Firefox, Edge, and Safari on desktop, without installation, plugins, or server-side code.
+
+*Acceptance:* `npm run build` produces a static bundle that loads and plays correctly in each of the four listed browsers when served with `npx serve dist`.
+
+**REQ-04** — If any spritesheet image or XML atlas file fails to load at startup, the game shows a full-screen error screen: "Could not load game assets. Please refresh the page." No partially-initialised game state is shown.
+
+*Acceptance:* Blocking one spritesheet request in devtools Network causes only the error screen to render; the game canvas and home screen are not visible.
 
 ---
 
 ## 2. Player profiles
 
-**REQ-03** — On first launch, the player is prompted to enter a nickname (1–20 characters, no personal data required). A profile is created with a generated UUID and stored locally.
+**REQ-05** — On first launch (no profiles in storage), the player is prompted to create a profile. The UI shows a generated default nickname and a "reroll" button that generates a new one. The player may also type their own nickname. Nicknames are trimmed of leading and trailing whitespace before saving.
 
-*Acceptance:* Entering a nickname and confirming creates a profile visible on the home screen; reloading the page shows the same profile.
+*Acceptance:* The creation screen shows a pre-filled nickname; clicking reroll changes it to a different generated value; saving with leading/trailing spaces stores the trimmed version.
 
-**REQ-04** — The home screen lists all local profiles. The player can select any profile to play under it.
+**REQ-06** — Nicknames must be 1–20 characters after trimming. The UI prevents saving an empty or whitespace-only nickname.
 
-*Acceptance:* Creating two profiles and reloading shows both; selecting one sets it as the active profile for all subsequent saves.
+*Acceptance:* Attempting to save a nickname of only spaces shows an error and does not create a profile.
 
-**REQ-05** — The player can delete a profile. Before deletion, a confirmation dialog states "Delete profile «nickname»? This cannot be undone." Confirming deletes both the profile entry and all saved progress for that profile.
+**REQ-07** — Nicknames are unique across all profiles on the device. If the entered nickname (after trimming) matches an existing profile's nickname (case-insensitively), the UI shows an error and does not save.
+
+*Acceptance:* Creating a profile with nickname "Alex" and then trying to create another with "alex" shows a uniqueness error.
+
+**REQ-08** — At most 40 profiles may exist simultaneously. If 40 already exist, the "Create profile" option is disabled and a message explains the limit.
+
+*Acceptance:* With 40 profiles present, the create button is disabled; deleting one re-enables it.
+
+**REQ-09** — The home screen lists all local profiles. The player selects one to become the active profile for all subsequent saves.
+
+*Acceptance:* Creating two profiles and reloading shows both; selecting one and completing a race saves the run under that profile only.
+
+**REQ-10** — The active profile cannot be deleted. The delete option is hidden (not disabled) while that profile is active. The player must switch to another profile first.
+
+*Acceptance:* The delete button is absent from the DOM for the currently active profile; switching profiles re-renders the list with the button present on the previously active one.
+
+**REQ-11** — Deleting a profile requires a confirmation dialog: "Delete profile «nickname»? This cannot be undone." Confirming deletes both the profile entry and all saved progress for that profile atomically.
 
 *Acceptance:* Deleting a profile removes it from the list; its `localStorage` key is gone; dismissing the dialog leaves the profile intact.
 
-**REQ-06** — Profile nicknames contain no personal data and are stored only in `localStorage`. No data is transmitted.
+**REQ-12** — Profile nicknames are stored only in `localStorage`. No data is transmitted.
 
-*Acceptance:* Network tab in devtools shows zero outbound requests at any point during use.
+*Acceptance:* The network tab in devtools shows zero outbound requests at any point during profile creation or deletion.
 
 ---
 
 ## 3. Placement drive
 
-**REQ-07** — On first use of a profile (or when no level is recorded), the game presents a placement drive: a short typing test of approximately 30–60 seconds using a standard passage.
+**REQ-13** — On first use of a new profile (`placementComplete === false`), the game routes to the placement drive before showing the home screen's main options.
 
-*Acceptance:* A new profile always routes to the placement screen before the home screen's main options are accessible.
+*Acceptance:* A new profile always lands on the placement screen first; a profile with `placementComplete === true` goes directly to the home screen.
 
-**REQ-08** — The placement drive uses the same typing engine and countdown as a regular race.
+**REQ-14** — The placement drive is a single timed typing test using a standard passage of approximately 30–60 seconds at average speed. It uses the same typing engine, countdown, and scoring as a regular race.
 
-*Acceptance:* WPM and accuracy produced by the placement drive match the values computed by the standard scoring formula.
+*Acceptance:* WPM and accuracy produced by the placement drive match the values computed by the standard scoring formula for the same keystrokes.
 
-**REQ-09** — At the end of the placement drive the game assigns a level (1–10) based on WPM. The thresholds are defined in a data file, not hard-coded in the component.
+**REQ-15** — At the end of the placement drive, the game assigns a level (1–10) based on WPM. The WPM thresholds are defined in a data file, not hard-coded in a component.
 
 *Acceptance:* Modifying the threshold data file and rerunning the placement drive changes the assigned level accordingly.
 
-**REQ-10** — After placement the player can redo it at any time from their profile settings. Redoing replaces the stored level.
+**REQ-16** — The player may redo the placement drive at any time from their profile settings. Redoing replaces the stored level regardless of whether the new level is higher or lower.
 
-*Acceptance:* Completing placement a second time with a higher WPM raises the stored level.
+*Acceptance:* Completing placement with a lower WPM than the previous run lowers the stored level.
 
 ---
 
-## 4. Countdown
+## 4. Level progression
 
-**REQ-11** — Every race and placement drive begins with a 3-2-1-Go countdown displayed as a full-screen overlay. Each number is shown for one second; "Go" appears briefly before the overlay dismisses.
+**REQ-17** — The player's level increases by 1 (up to a maximum of 10) after earning 3 stars on two consecutive runs at the current level, on any passage appropriate for that level.
+
+*Acceptance:* Earning 3 stars on two consecutive runs at level 3 raises the level to 4; earning 3 stars on only one run does not.
+
+**REQ-18** — The consecutive-run streak resets to zero after any run that does not earn 3 stars. The two runs do not need to be on the same passage.
+
+*Acceptance:* Earning 3 stars, then 2 stars, then 3 stars does not trigger a level-up; it requires two back-to-back 3-star runs.
+
+**REQ-19** — The player's level never decreases automatically. Only a placement redo (REQ-16) can lower it.
+
+*Acceptance:* Completing many runs with 0 stars does not change the stored level.
+
+**REQ-20** — Level progression state (the consecutive-3-star streak count) is persisted in `PlayerProgress` and survives a browser reload.
+
+*Acceptance:* Earning one 3-star run, closing the browser, reopening it, earning another 3-star run, and observing a level-up confirms persistence.
+
+---
+
+## 5. Countdown
+
+**REQ-21** — Every race, free race, and placement drive begins with a 3-2-1-Go countdown overlay. Each number is shown for one second; "Go" appears briefly before the overlay dismisses.
 
 *Acceptance:* Timing the overlay with a stopwatch confirms approximately 3 seconds from "3" to overlay dismissal.
 
-**REQ-12** — The `keydown` handler is attached for the full duration of the countdown. `Space`, `'`, `/`, and `Backspace` are suppressed via `preventDefault` during this period. No keystroke is scored until after Go.
+**REQ-22** — The `keydown` handler is attached from the moment the countdown begins. During COUNTDOWN, `Space`, `'`, `/`, and `Backspace` are suppressed via `preventDefault`. No keystroke is scored until after Go.
 
 *Acceptance:* Pressing Space during the countdown does not scroll the page and does not advance the passage position.
 
-**REQ-13** — The elapsed race clock starts at the moment Go fires, not at the first keypress.
+**REQ-23** — `Escape` pressed during COUNTDOWN shows the same leave-race confirmation as during RACING (REQ-34). Confirming exits without saving.
+
+*Acceptance:* Pressing Escape during the "2" phase shows the confirmation prompt; confirming returns to the home screen.
+
+**REQ-24** — The elapsed race clock starts at the moment Go fires, not at the first keypress.
 
 *Acceptance:* Waiting 5 seconds after Go before typing and then immediately finishing shows an elapsed time of at least 5 seconds.
 
-**REQ-14** — When `prefers-reduced-motion: reduce` is set, the countdown numbers appear without animation but the full timing delay is preserved.
+**REQ-25** — When `prefers-reduced-motion: reduce` is set, countdown numbers appear without a fade animation but the full 3-second timing delay is preserved.
 
-*Acceptance:* With reduced-motion enabled in OS settings, the countdown still takes ~3 seconds and numbers change without a fade transition.
+*Acceptance:* With reduced-motion enabled, the countdown still takes ~3 seconds and numbers change without a transition.
 
-**REQ-15** — The countdown state is announced to screen readers via an `aria-live="assertive"` region.
+**REQ-26** — Each countdown number and "Go" is announced to screen readers via an `aria-live="assertive"` region.
 
-*Acceptance:* Using a screen reader, each countdown number and "Go" is announced as it appears.
+*Acceptance:* Using a screen reader, each value is announced immediately as it appears.
 
 ---
 
-## 5. Typing engine
+## 6. Input handling
 
-**REQ-16** — The game presents a passage as a single line of text. The player types it character by character. No newlines appear in any passage.
-
-*Acceptance:* Inspecting the passage data confirms no `\n` or `\r` characters in any passage string.
-
-**REQ-17** — Only printable single-character keys where `event.key.length === 1` and neither `Ctrl` nor `Meta` is held are scored. All other keys (function keys, arrows, lone modifiers, `Tab`, `CapsLock`) are ignored and allowed to pass through to the browser.
+**REQ-27** — Only printable single-character keys where `event.key.length === 1`, `event.ctrlKey === false`, and `event.metaKey === false` are scored. All other keys (function keys, arrows, lone modifiers, `Tab`, `CapsLock`) are ignored and allowed to pass through to the browser.
 
 *Acceptance:* Pressing F5, arrow keys, or Tab during a race does not affect the passage position or error count.
 
-**REQ-18** — `Backspace` is suppressed via `preventDefault` and ignored for game logic. The player cannot erase typed characters.
-
-*Acceptance:* Pressing Backspace after a wrong character does not change the highlighted position and does not undo any keystroke.
-
-**REQ-19** — `Space`, `'`, and `/` are suppressed via `preventDefault` to prevent page scroll, browser find, and similar browser actions. They are still scored normally if the passage character matches.
-
-*Acceptance:* Pressing Space when the next passage character is a space scores a correct keystroke and does not scroll the page.
-
-**REQ-20** — `event.repeat === true` keystrokes are ignored and not scored.
+**REQ-28** — `event.repeat === true` keystrokes are ignored and not scored.
 
 *Acceptance:* Holding down a correct key for two seconds scores exactly one correct keystroke.
 
-**REQ-21** — When the typed key matches the expected character: the car advances, the character is marked correct, and the game remains in RACING state (or returns to RACING from STALLED).
+**REQ-29** — `Backspace` is suppressed via `preventDefault` throughout the race screen (COUNTDOWN through FINISHED) and ignored for game logic.
 
-*Acceptance:* Typing the correct character when stalled un-stalls the car and advances the passage cursor by one position.
+*Acceptance:* Pressing Backspace after a wrong character does not change the passage position and does not undo any keystroke.
 
-**REQ-22** — When the typed key does not match: the car does not advance, the expected character is highlighted in red with an underline, and the game enters STALLED state. Further wrong keystrokes each record an additional incorrect event and the car remains stalled.
+**REQ-30** — `Space`, `'`, and `/` are suppressed via `preventDefault` throughout the race screen to prevent browser-default actions (scroll, find bar, etc.). They are still scored normally when the passage character matches.
 
-*Acceptance:* Typing three wrong characters in a row records three incorrect `KeystrokeEvent` entries and keeps the car stationary.
+*Acceptance:* Pressing Space when the next passage character is a space scores a correct keystroke and does not scroll the page.
 
-**REQ-23** — The game reaches FINISHED when the final passage character is typed correctly from either RACING or STALLED state.
-
-*Acceptance:* Starting the final character in STALLED state (wrong key first, then correct key) completes the race and navigates to the results screen.
-
-**REQ-24** — Paste events are suppressed via `preventDefault`. Pasting text does not advance the passage cursor.
+**REQ-31** — `Paste` events are suppressed via `preventDefault`. Pasting text does not advance the passage cursor.
 
 *Acceptance:* Ctrl+V during a race does not change the passage position.
 
-**REQ-25** — Pressing `Escape` during a race shows a confirmation prompt ("Leave race? Your progress will not be saved."). Confirming navigates to the home screen without saving a `RunSummary`. Dismissing resumes the race.
+**REQ-32** — When a scoreable key is received during RACING or STALLED: a `KeystrokeEvent` is recorded with `elapsedMs = performance.now() − raceStartTime`. If the key matches the expected character, the car advances and the state returns to / stays in RACING. If not, the state enters STALLED.
 
-*Acceptance:* Pressing Escape, confirming, and checking the profile's run list shows no new entry for that passage.
+*Acceptance:* Typing the correct character when stalled un-stalls the car and advances the cursor by one position; typing a wrong character when already stalled records a second incorrect event and leaves the car stationary.
 
----
+**REQ-33** — The input pipeline responds within one frame (~16 ms at 60 fps): a correct keypress is reflected in the car's canvas position in the next rendered frame.
 
-## 6. Scoring
+*Acceptance:* Recording a screen capture at 60 fps confirms the car moves no later than the frame immediately following the keypress.
 
-**REQ-26** — WPM is computed as (correct characters ÷ 5) ÷ elapsed minutes, where elapsed time is measured from Go to the final correct character.
+**REQ-34** — Pressing `Escape` during RACING or STALLED (or COUNTDOWN — see REQ-23) shows a confirmation prompt: "Leave race? Your progress will not be saved." Confirming navigates to the home screen without saving a `RunSummary`. Dismissing resumes the race without resetting any state.
 
-*Acceptance:* A run where 100 correct characters are typed in exactly 60 seconds yields WPM = (100 ÷ 5) ÷ 1 = 20.
-
-**REQ-27** — Accuracy is computed as correct keystrokes ÷ total keystrokes. A wrong keypress followed by the correct keypress counts as 1 correct + 1 wrong = 50 % accuracy for those two events.
-
-*Acceptance:* A run with 10 total keypresses, 8 correct and 2 wrong, yields accuracy = 0.80.
-
-**REQ-28** — WPM and accuracy formulas are implemented in `src/engine/scoring.ts` with no dependency on React, the DOM, or any browser global.
-
-*Acceptance:* Running the Vitest suite with the scoring tests passes without a browser environment.
+*Acceptance:* Pressing Escape, confirming, and checking the run list shows no new entry for that passage; dismissing and completing the race saves normally.
 
 ---
 
-## 7. Race scene
+## 7. Typing rules
 
-**REQ-29** — The race screen displays an HTML canvas containing a top-down track. The track is built from the Kenney Racing Pack spritesheets only; no individual PNG files are loaded.
+**REQ-35** — The game presents a passage as a single line of text with no newlines. No Enter key is ever required.
 
-*Acceptance:* The network tab shows exactly four spritesheet image requests and zero individual tile PNG requests on race screen load.
+*Acceptance:* Inspecting all passages in the data file confirms zero `\n` or `\r` characters.
 
-**REQ-30** — The track is a vertical strip with a configurable width (`LANE_CENTRE_COLS`). At the default of 2, the lane is 512 px wide (4 × 128 px tiles). The finish line is at the top of the canvas; the start line is at the bottom.
+**REQ-36** — The game reaches FINISHED when the final passage character is typed correctly from either RACING or STALLED state.
+
+*Acceptance:* Entering the last character's position in STALLED (wrong key first, then correct key) completes the race and navigates to the results screen.
+
+---
+
+## 8. Scoring
+
+**REQ-37** — WPM = ⌊ (correct characters ÷ 5) ÷ elapsed minutes + 0.5 ⌋ (rounded to nearest whole number). Elapsed time is from Go to the final correct character.
+
+*Acceptance:* A run with 100 correct characters in 60 seconds yields WPM = 20. A run with 103 correct characters in 60 seconds yields WPM = 21 (103 ÷ 5 = 20.6, rounds to 21).
+
+**REQ-38** — Accuracy = ⌊ (correct keystrokes ÷ total keystrokes) × 100 + 0.5 ⌋ % (rounded to nearest whole-number percentage).
+
+*Acceptance:* 8 correct out of 10 total keystrokes yields 80 %. 85 correct out of 100 yields 85 %.
+
+**REQ-39** — WPM and accuracy are computed in `src/engine/scoring.ts` with no dependency on React, the DOM, or any browser global.
+
+*Acceptance:* The Vitest scoring tests pass in a Node environment with no jsdom.
+
+---
+
+## 9. Passage content rules
+
+**REQ-40** — All passages contain only printable ASCII characters (code points 0x20–0x7E). No Unicode, emoji, or non-QWERTY characters appear in any passage.
+
+*Acceptance:* A build-time validation script confirms every character in every passage is in the range 0x20–0x7E.
+
+**REQ-41** — Every passage is 120–250 characters long (inclusive), single-line, and age-appropriate for students aged 10–16.
+
+*Acceptance:* The validation script confirms length bounds; a manual review sign-off is recorded in `CHANGELOG.md` for the initial passage set.
+
+**REQ-42** — Passages are grouped by level band and content type:
+- Levels 1–3: lowercase letters and spaces only; simple common words.
+- Levels 4–6: mixed case, commas, full stops, and apostrophes; complete sentences.
+- Levels 7–10: include digits and punctuation characters (`,`, `.`, `!`, `?`, `'`, `-`, `;`, `:`).
+
+*Acceptance:* Filtering the passage data by level band and inspecting character sets confirms each band uses only its allowed characters.
+
+**REQ-43** — There are at least 5 passages per level band (1–3, 4–6, 7–10), giving a minimum of 15 passages in v1.
+
+*Acceptance:* Counting passages in the data file per band confirms ≥ 5 each.
+
+**REQ-44** — Each passage is tagged with the keys it exercises (e.g. `["home-row", "level-1"]`). Mission passages are additionally tagged with their key group.
+
+*Acceptance:* Every passage in the data file has a non-empty `tags` array; mission passages have their `keyGroup` tag present.
+
+**REQ-45** — Passage text uses real English words wherever possible. Artificial strings such as "asdf jkl;" are acceptable only for dedicated home-row drill missions, not for free races or placement.
+
+*Acceptance:* All free-race and placement passages consist of recognisable English words; drill passages may use key-group strings and are tagged `"drill"`.
+
+---
+
+## 10. Free race
+
+**REQ-46** — The home screen offers a "Free Race" mode. Selecting it shows a list of passages available at the player's current level. Each passage entry shows its title (first 30 characters of text), best WPM (or "—" if never played), and star count (0–3 stars).
+
+*Acceptance:* A passage never played shows "—" for WPM and 0 stars; after completing it those values update.
+
+**REQ-47** — Selecting a passage from the free-race list starts a race on that passage from COUNTDOWN.
+
+*Acceptance:* Selecting any listed passage starts the countdown immediately.
+
+**REQ-48** — On the free-race passage selection screen, if a ghost exists for a passage, a ghost indicator (e.g. a ghost icon) is shown next to that passage entry. Selecting that passage and then choosing "Race your best" before the countdown starts activates ghost replay.
+
+*Acceptance:* After completing one run on a passage the ghost indicator appears next to it in the list; "Race your best" is accessible before the countdown fires.
+
+---
+
+## 11. Race scene
+
+**REQ-49** — The race screen displays an HTML canvas containing a top-down track. The track is built from the Kenney Racing Pack spritesheets only; no individual PNG files are loaded at runtime.
+
+*Acceptance:* The network tab shows the four spritesheet image requests made at startup and zero individual tile PNG requests.
+
+**REQ-50** — The track is a vertical strip with configurable width (`LANE_CENTRE_COLS`). At the default of 2, the lane is 512 px wide (4 × 128 px tiles). The finish line is at the top of the canvas; the start line is at the bottom.
 
 *Acceptance:* Changing `LANE_CENTRE_COLS` to 3 produces a 640 px wide lane without code changes outside the constant.
 
-**REQ-31** — Vertical tile seams are not visible. This is verified by a test strip rendered in isolation at the start of Phase 2.
+**REQ-51** — Vertical tile seams are not visible. This is verified by a test strip rendered in isolation at the start of Phase 2 before any game logic is connected.
 
 *Acceptance:* The test strip shows no visible gap or misalignment between stacked straight-road tiles.
 
-**REQ-32** — Each correct character moves the player's car toward the finish line. Car position is `(correctCharsTyped / totalChars) × trackHeight`; it is derived from typing progress, not from elapsed time or scroll offset.
+**REQ-52** — The player's car position on the canvas is computed as:
+`carY = startY − (correctCharsTyped / totalChars) × trackHeight`
+where `trackHeight` is the pixel distance from the car's start position to its finish position. Position is derived from typing progress only, not elapsed time or scroll offset.
 
-*Acceptance:* Typing one character on a 100-character passage moves the car exactly 1 % of the track height.
+*Acceptance:* Typing one character on a 100-character passage moves the car exactly 1 % of `trackHeight`.
 
-**REQ-33** — Scrolling of the background is decorative only. The finish line stays fixed at the canvas top. The car's canvas position is not affected by scroll offset.
+**REQ-53** — Track background scrolling is decorative only. Disabling scroll offset does not change the car's position relative to the finish line.
 
-*Acceptance:* Disabling the scroll offset update does not change where the car appears relative to the finish line.
+*Acceptance:* Zeroing `scrollOffset` in the renderer leaves car and finish line positions unchanged.
 
 ---
 
-## 8. Nitro
+## 12. Nitro
 
-**REQ-34** — A nitro bar is displayed on the race screen. It fills as the player completes consecutive error-free words. After 5 consecutive error-free words the bar is full and fires automatically.
+**REQ-54** — A nitro bar is displayed on the race screen. After 5 consecutive error-free words the bar fills and fires automatically; a single error resets the streak counter to zero.
 
-*Acceptance:* Typing 5 words without any error causes the nitro bar to reach full and trigger a boost; a single error resets the streak counter.
+*Acceptance:* Typing 5 error-free words triggers a boost; one error on word 4 resets the counter.
 
-**REQ-35** — When nitro fires, the car's on-screen animation accelerates for 1.5 seconds. The underlying car position (typing progress) is not changed.
+**REQ-55** — When nitro fires, the car's on-screen animation accelerates for 1.5 seconds. The underlying car position (typing progress) is not affected.
 
 *Acceptance:* Triggering nitro and immediately stopping typing shows the car returning to its progress-based position after 1.5 seconds.
 
 ---
 
-## 9. Ghost
+## 13. Ghost
 
-**REQ-36** — After completing a run, if the run's WPM exceeds the stored ghost's WPM for that passage (or no ghost exists), a ghost is saved. The ghost stores one `GhostEvent` per correct keystroke: `{ charIndex, elapsedMs }`.
+**REQ-56** — After completing a run, if the run's WPM exceeds the stored ghost's WPM for that passage (or no ghost exists), a ghost is saved. The ghost stores one `GhostEvent` per correct keystroke: `{ charIndex, elapsedMs }`. Full keystroke arrays are not persisted.
 
-*Acceptance:* Completing a faster run on the same passage replaces the ghost; a slower run leaves the ghost unchanged.
+*Acceptance:* Completing a faster run replaces the ghost; a slower run leaves the ghost unchanged.
 
-**REQ-37** — Ghost progress at time T is `charIndex + 1` (characters correctly typed so far). Before the first ghost event, progress is 0. After the last ghost event, progress is `totalChars`.
+**REQ-57** — Ghost progress at time T is `charIndex + 1`. Before the first ghost event, progress = 0. After the last ghost event, progress = `totalChars`.
 
-*Acceptance:* Unit tests confirm progress = 0 before the first event and progress = totalChars after the last event.
+*Acceptance:* Unit tests confirm progress = 0 before the first event and progress = `totalChars` after the last event.
 
-**REQ-38** — On the race screen, if a ghost exists for the selected passage a "Race your best" button is shown. If no ghost exists the button is hidden (not disabled, not greyed out).
+**REQ-58** — On the race screen and free-race list, "Race your best" / ghost indicator is shown only when a ghost exists for that passage. When no ghost exists it is absent from the DOM entirely (not disabled, not greyed out).
 
-*Acceptance:* On first play of a passage the button is absent from the DOM; after completing a run it appears on subsequent visits.
+*Acceptance:* On first play of a passage neither the button nor the indicator is in the DOM; after completing one run both appear on subsequent visits.
 
-**REQ-39** — When "Race your best" is selected, a ghost car is shown on the canvas. It is drawn at 50 % opacity in a contrasting colour with a "(GHOST)" label above it. It and the player car are always both visible on the canvas simultaneously.
+**REQ-59** — When ghost replay is active, a ghost car is drawn at 50 % opacity in a contrasting colour with a "(GHOST)" label above it. Both the player car and ghost car are always within the canvas bounds simultaneously.
 
-*Acceptance:* At any point in the race, both cars are within the canvas bounds regardless of their relative positions.
+*Acceptance:* At any point in a ghost race, both cars are visible within the canvas.
 
 ---
 
-## 10. Results screen
+## 14. Results screen
 
-**REQ-40** — After FINISHED the game navigates to the results screen showing: WPM, accuracy (as a percentage), time taken, nitro boosts fired, and stars earned.
+**REQ-60** — After FINISHED, the game navigates to the results screen showing: WPM (whole number), accuracy (whole-number percentage), time taken, nitro boosts fired, and stars earned (0–3).
 
 *Acceptance:* All five values are present in the DOM and match the values computed by the scoring engine for that run.
 
-**REQ-41** — The results screen shows a keyboard heatmap. Keys with higher error rates or longer average press times are indicated by colour intensity. Colour is never the only signal — keys are also labelled with their error count or latency.
+**REQ-61** — WPM and accuracy on the results screen are displayed as whole numbers.
 
-*Acceptance:* With the reduced-motion or high-contrast OS setting active, the heatmap labels remain legible without relying on colour alone.
+*Acceptance:* A run with WPM = 20.6 displays "21 WPM"; a run with accuracy = 0.853 displays "85 %".
 
-**REQ-42** — The results screen identifies the weakest key (highest error rate) and displays a suggested drill: a short passage from the data files tagged with that key.
+**REQ-62** — The results screen shows a keyboard heatmap derived from the **current run only**. Keys with at least 3 attempts are shown with colour intensity proportional to their error rate; they are also labelled with their average time to type (in ms). Keys with fewer than 3 attempts are shown in a neutral style with no intensity or label.
 
-*Acceptance:* Making deliberate errors on the letter "f" causes the drill suggestion to reference an "f" or home-row tagged passage.
+*Acceptance:* A key pressed exactly twice shows no intensity and no label regardless of its error rate; a key pressed 3 or more times shows both.
 
-**REQ-43** — Stars are awarded as follows: one star for finishing, one for meeting the accuracy target, one for meeting the speed target. Targets are derived from the player's current level.
+**REQ-63** — Colour intensity on the heatmap is never the sole signal. Each coloured key also displays its average time-to-type label. The heatmap is fully legible when a greyscale CSS filter (`filter: grayscale(1)`) is applied to the page.
 
-*Acceptance:* Raising the player's level (by editing `localStorage` for testing) changes the displayed speed target on the results screen.
+*Acceptance:* Applying `filter: grayscale(1)` via devtools leaves all heatmap key labels readable and no key indistinguishable from its neighbours purely by shade.
 
-**REQ-44** — The results screen offers a "Race again" button that restarts the same passage from COUNTDOWN, and a "Home" button that returns to the home screen.
+**REQ-64** — The results screen identifies the weakest key from the current run (the key with the highest error rate among those with ≥ 3 attempts) and displays a suggested drill passage tagged with that key or its key group. If no key has ≥ 3 attempts, no suggestion is shown.
 
-*Acceptance:* "Race again" starts a new countdown on the same passage; "Home" navigates to the home screen without a countdown.
+*Acceptance:* Making deliberate errors on "f" with ≥ 3 attempts causes a home-row or "f"-tagged drill passage to be suggested; a run too short to reach 3 attempts on any key shows no suggestion.
+
+**REQ-65** — Stars are awarded: one for finishing, one for meeting the accuracy target, one for meeting the speed target. Speed target = `starTargets.speedStarByLevel[player.level − 1]`.
+
+*Acceptance:* Raising the player's level in `localStorage` and viewing the results screen for the same run shows a higher WPM target.
+
+**REQ-66** — The results screen offers "Race again" (restarts the same passage from COUNTDOWN) and "Home" (returns to the home screen without a countdown).
+
+*Acceptance:* "Race again" starts a new countdown on the same passage; "Home" navigates to the home screen.
 
 ---
 
-## 11. Driving school missions
+## 15. Driving school missions
 
-**REQ-45** — The missions screen lists available missions grouped by key group: home row, top row, bottom row. Each mission shows its title, description, and current star count (0–3).
+**REQ-67** — The missions screen lists missions grouped by key group (home row, top row, bottom row). Each entry shows its title, description, and current star count (0–3).
 
-*Acceptance:* All missions defined in the data file appear on the missions screen with the correct star count from stored progress.
+*Acceptance:* All missions in the data file appear with correct star counts from stored progress.
 
-**REQ-46** — Each mission uses a passage tagged with its key group. The passage contains only characters from that key group plus spaces.
+**REQ-68** — Missions unlock sequentially within each key group: the first mission is always unlocked; each subsequent mission requires at least 1 star on the previous mission in that group. At level 5 and above, all missions are unlocked regardless of star count.
+
+*Acceptance:* A level-3 player with 0 stars on mission 1 sees mission 2 as locked; earning 1 star on mission 1 unlocks mission 2; a level-5 player sees all missions unlocked from the start.
+
+**REQ-69** — Each mission uses a passage tagged with its key group. Where possible the passage uses real words; drill strings (e.g. "asdf jkl;") are tagged `"drill"` and used only when real-word passages are impractical for that key group.
+
+*Acceptance:* Home-row mission passages that are tagged `"drill"` contain only home-row keys and spaces; home-row passages not tagged `"drill"` consist of recognisable English words.
+
+**REQ-70** — Each mission passage contains only characters from its key group plus spaces.
 
 *Acceptance:* Inspecting the home-row mission passage confirms it contains only `a s d f g h j k l ;` and spaces.
 
-**REQ-47** — During a mission the FingerGuide UI highlights which finger to use for the next expected character, using the `fingerGuide` mapping from `MissionDef`. The highlight is a shape+label (not colour alone).
+**REQ-71** — During a mission, the FingerGuide UI highlights which finger to use for the next expected character using the `fingerGuide` mapping from `MissionDef`. The highlight uses a shape and label, not colour alone.
 
-*Acceptance:* With CSS colour properties disabled, the correct finger is still identifiable from the guide.
+*Acceptance:* Disabling all CSS colour properties leaves the highlighted finger still identifiable from its shape and label.
 
-**REQ-48** — Mission star targets use `speedStarByLevel[player.level − 1]` for the speed threshold. Accuracy targets are fixed per mission.
+**REQ-72** — Mission speed targets use `speedStarByLevel[player.level − 1]`. Accuracy targets are fixed per mission.
 
-*Acceptance:* A level-1 player and a level-5 player see different WPM targets on the same mission's results screen.
-
----
-
-## 12. Progress persistence
-
-**REQ-49** — All progress (level, run summaries, ghosts, mission stars) is saved to `localStorage` via the `IStorage` interface. No data is sent over the network.
-
-*Acceptance:* Completing a run, closing the browser, reopening it, and selecting the same profile shows the run in the history.
-
-**REQ-50** — At most 50 `RunSummary` records are kept per profile. When a 51st is added, the oldest is evicted.
-
-*Acceptance:* Adding 51 run summaries programmatically via the storage interface results in exactly 50 stored.
-
-**REQ-51** — `IStorage.load()` never throws. If the stored JSON is missing, corrupt, or has an unexpected shape, it returns `null` and the caller initialises fresh progress.
-
-*Acceptance:* Manually writing invalid JSON to the profile's `localStorage` key and reloading does not crash the application; a fresh profile state is used.
-
-**REQ-52** — When `storageVersion` in the stored JSON is lower than `CURRENT_VERSION`, a migration function upgrades the data before it is returned. The migration is additive; no existing fields are removed.
-
-*Acceptance:* Storing a v1 payload and bumping `CURRENT_VERSION` to 2 (with a migration that adds a new field) causes `load()` to return an object with the new field populated with its default value.
+*Acceptance:* A level-1 player and a level-5 player see different WPM targets on the same mission results screen.
 
 ---
 
-## 13. Safety
+## 16. Progress persistence
 
-**REQ-53** — There is no free-text chat, messaging, or any mechanism for one player to send arbitrary text to another player or server.
+**REQ-73** — All progress (level, streak count, run summaries, ghosts, mission stars) is saved to `localStorage` via the `IStorage` interface. No data is sent over the network.
+
+*Acceptance:* Completing a run, closing the browser, reopening, and selecting the same profile shows the run in history.
+
+**REQ-74** — At most 50 `RunSummary` records are kept per profile. When a 51st is added, the oldest is evicted.
+
+*Acceptance:* Adding 51 run summaries via the storage interface results in exactly 50 stored.
+
+**REQ-75** — `IStorage.load()` never throws. If the stored JSON is missing, corrupt, or has an unexpected shape, it returns `null`; the caller initialises fresh progress.
+
+*Acceptance:* Manually writing invalid JSON to a profile's key and reloading does not crash the app; fresh progress is used.
+
+**REQ-76** — When `storageVersion` in the stored payload is below `CURRENT_VERSION`, a migration function upgrades the shape additively before returning it. No existing field is removed.
+
+*Acceptance:* Storing a v1 payload, bumping `CURRENT_VERSION` to 2 (migration adds a new field with a default), and calling `load()` returns an object with the new field set to its default.
+
+---
+
+## 17. Screen reader support
+
+**REQ-77** — The countdown numbers and "Go" are announced via `aria-live="assertive"`.
+
+*Acceptance:* A screen reader announces each value immediately as it appears.
+
+**REQ-78** — Typing errors are announced via an `aria-live="polite"` region with the message "Expected «char»" (e.g. "Expected f"). The passage text itself is **not** a live region.
+
+*Acceptance:* Typing a wrong key causes the screen reader to announce "Expected f" (or the relevant character) without reading out the entire passage text.
+
+**REQ-79** — The run result (WPM, accuracy, stars) is announced once when the results screen mounts, via `aria-live="polite"`.
+
+*Acceptance:* Navigating to the results screen causes the screen reader to announce the result summary without further user action.
+
+**REQ-80** — Run results are presented in a labelled `<dl>` element.
+
+*Acceptance:* Inspecting the results screen DOM confirms a `<dl>` with `<dt>`/`<dd>` pairs for each result value.
+
+---
+
+## 18. Safety
+
+**REQ-81** — There is no free-text chat, messaging, or any mechanism to send arbitrary text between players or to a server.
 
 *Acceptance:* Code review and network tab confirm no outbound text transmission and no chat UI.
 
-**REQ-54** — There are no advertisements, paid boosts, loot boxes, or in-app purchases.
+**REQ-82** — There are no advertisements, paid boosts, loot boxes, or in-app purchases.
 
 *Acceptance:* Code review confirms no ad SDK, payment SDK, or monetisation hook.
 
-**REQ-55** — No personal data is collected, stored, or transmitted. The only player-entered field is a nickname stored locally.
+**REQ-83** — No personal data is collected, stored, or transmitted. The only player-entered field is a nickname stored locally.
 
 *Acceptance:* Code review and network tab confirm no analytics, telemetry, or tracking calls.
 
 ---
 
-## 14. Accessibility
+## 19. Accessibility
 
-**REQ-56** — All text in the game meets WCAG AA contrast (4.5 : 1 minimum). This is verified with an automated tool in Phase 6.
+**REQ-84** — All text meets WCAG AA contrast (4.5 : 1 minimum), verified with an automated tool in Phase 6.
 
-*Acceptance:* Running an automated contrast checker against the built app reports zero AA violations.
+*Acceptance:* An automated contrast checker against the built app reports zero AA violations.
 
-**REQ-57** — Colour is never the sole signal for any game state or feedback. Every colour-coded element also carries a text label, icon, or typographic treatment.
+**REQ-85** — Colour is never the sole signal for any game state or feedback. Every colour-coded element also carries a text label, icon, or typographic treatment.
 
-*Acceptance:* Applying a greyscale CSS filter to the entire game leaves all states (correct/wrong character, nitro level, stars, ghost position) distinguishable.
+*Acceptance:* Applying `filter: grayscale(1)` leaves all states (correct/wrong character, nitro level, stars, ghost position, heatmap) distinguishable without colour.
 
-**REQ-58** — When `prefers-reduced-motion: reduce` is set: the track does not scroll; nitro does not trigger a shake animation; countdown numbers change without a fade transition; the car jumps to its computed position each frame rather than easing.
+**REQ-86** — When `prefers-reduced-motion: reduce` is set: the track does not scroll; nitro does not trigger a shake; countdown numbers change without a fade transition; the car jumps to its computed position each frame.
 
-*Acceptance:* Enabling reduced-motion in OS settings and completing a race shows a static track background and no shake effect.
+*Acceptance:* Enabling reduced-motion and completing a race shows a static background and no shake.
 
-**REQ-59** — All interactive controls are reachable and operable with the keyboard alone (Tab to focus, Enter/Space to activate). No feature requires a mouse.
+**REQ-87** — All interactive controls are reachable and operable with the keyboard alone (Tab to focus, Enter/Space to activate). No feature requires a mouse.
 
-*Acceptance:* Navigating the entire game using only Tab, Enter, and Space successfully reaches and activates every screen and button.
+*Acceptance:* Navigating the entire game with only Tab, Enter, and Space successfully reaches and activates every screen and button.
 
-**REQ-60** — The passage text area has a minimum font size of 18 px. Finger guide labels have a minimum of 14 px.
+**REQ-88** — Passage text has a minimum computed font size of 18 px. Finger guide labels have a minimum of 14 px.
 
-*Acceptance:* Computed font sizes in devtools confirm ≥ 18 px for passage text and ≥ 14 px for finger guide labels at the default browser zoom.
+*Acceptance:* Devtools computed styles confirm ≥ 18 px for passage text and ≥ 14 px for finger guide labels at default browser zoom.
 
-**REQ-61** — The countdown is announced via an `aria-live="assertive"` region. The passage text updates via an `aria-live="polite"` region. Run results are presented in a labelled `<dl>` element.
+---
 
-*Acceptance:* Using a screen reader, countdown numbers are announced immediately; passage words are announced on change; result values are navigable as a definition list.
+## 20. Network and assets
+
+**REQ-89** — The four Kenney Racing Pack spritesheets (tiles, vehicles, objects, characters) and their XML atlases are loaded from the app's own origin at startup. No third-party CDN or external origin is used for assets.
+
+*Acceptance:* The network tab shows all asset requests going to the same origin as the app; no cross-origin requests appear.
+
+**REQ-90** — After startup asset loading is complete, no network requests are made during gameplay.
+
+*Acceptance:* The network tab shows zero requests while navigating screens, typing in a race, or saving progress.
+
+**REQ-91** — No data is sent to any external server at any time.
+
+*Acceptance:* The network tab shows zero outbound POST, PUT, or fetch requests throughout the entire session.
