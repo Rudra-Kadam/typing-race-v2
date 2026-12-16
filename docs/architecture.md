@@ -1,6 +1,6 @@
-# Typing Race — Architecture (v1, revision 3)
+# Typing Race — Architecture (v1, revision 4)
 
-> Status: approved, pending task breakdown.
+> Status: approved.
 
 ---
 
@@ -15,7 +15,7 @@
 | `Spritesheets/spritesheet_objects.png` + `.xml` | Barriers, cones, barrels, tents, trees, tribunes, skidmarks, lights |
 | `Spritesheets/spritesheet_characters.png` + `.xml` | Racer/character portraits (UI only) |
 
-No individual PNGs are loaded at runtime.
+No individual PNGs are loaded at runtime. All four spritesheets and their XML atlases are loaded from the app's own origin at startup. No cross-origin asset requests are made.
 
 ### Tile size
 Every tile is **128 × 128 px**.
@@ -34,7 +34,7 @@ All vehicles face upward in the spritesheet. The track scrolls downward for a fo
 
 Lane width is configurable via `LANE_CENTRE_COLS` (number of centre columns between the two kerb edges). Default is 2, giving 4 × 128 = 512 px total — wide enough for two 71 px cars side by side.
 
-Every tile listed below was viewed and confirmed before inclusion. `road_asphalt70` and `road_asphalt71` were viewed and confirmed in this session; `road_asphalt73`, `74`, and `76` are retired from the plan.
+Every tile listed below was viewed and confirmed before inclusion.
 
 | Column | Straight tile | Finish-line tile | Confirmed content |
 |---|---|---|---|
@@ -54,7 +54,7 @@ Seamless tiling is confirmed by a test strip rendered at the start of Phase 2, b
 
 ## 1. Platform scope
 
-v1 targets **desktop and laptop with a physical keyboard**. On touch-only devices (detected via `navigator.maxTouchPoints > 0 && !window.matchMedia('(hover: hover)').matches`) a friendly interstitial message is shown instead of the game: "Typing Race needs a physical keyboard. Please open it on a laptop or desktop."
+v1 targets **desktop and laptop with a physical keyboard**, English language, QWERTY layout. On touch-only devices (detected via `navigator.maxTouchPoints > 0 && !window.matchMedia('(hover: hover)').matches`) a dismissible warning is shown with a "Continue anyway" button.
 
 ---
 
@@ -74,9 +74,10 @@ typing-race/
 │   │   └── heatmap.ts               ← per-key error/slowness aggregation
 │   ├── data/
 │   │   ├── passages.ts              ← Passage[] constant
-│   │   └── missions.ts              ← MissionDef[] constant
+│   │   ├── missions.ts              ← MissionDef[] constant
+│   │   └── levels.ts                ← LevelConfig[] (see §3)
 │   ├── storage/
-│   │   ├── IStorage.ts              ← interface (see §8)
+│   │   ├── IStorage.ts              ← interface (see §9)
 │   │   └── LocalStorage.ts          ← localStorage implementation
 │   ├── canvas/
 │   │   ├── TrackRenderer.ts         ← interface + AsphaltTrackRenderer
@@ -86,9 +87,12 @@ typing-race/
 │   ├── components/
 │   │   ├── screens/
 │   │   │   ├── HomeScreen.tsx
+│   │   │   ├── ProfileSettingsScreen.tsx
 │   │   │   ├── PlacementScreen.tsx
+│   │   │   ├── PreRaceScreen.tsx    ← Start / Race your best
 │   │   │   ├── RaceScreen.tsx
 │   │   │   ├── ResultsScreen.tsx
+│   │   │   ├── ProgressScreen.tsx   ← level, streak, last 10 runs
 │   │   │   └── MissionsScreen.tsx
 │   │   ├── ui/
 │   │   │   ├── Countdown.tsx
@@ -119,16 +123,31 @@ typing-race/
 
 interface Passage {
   id: string;
-  text: string;        // single line, no newlines
-  tags: string[];      // e.g. ["home-row", "beginner"]
+  title: string;       // short display name shown in passage lists
+  text: string;        // single line, no newlines, ASCII printable only
+  tags: string[];      // e.g. ["home-row", "level-1", "a", "s", "d"]
   wordCount: number;   // cached at build time
 }
 
+// ── Level configuration (data/levels.ts) ────────────────────────────────────
+
+// One entry per level (index 0 = level 1).
+interface LevelConfig {
+  level: number;                // 1–10
+  placementWpmThreshold: number; // minimum WPM to reach this level from placement
+  speedStarWpm: number;          // WPM needed for the speed star on free-race runs
+  accuracyStar: number;          // accuracy fraction needed for the accuracy star (e.g. 0.95)
+}
+
+// MissionDef.starTargets may override speedStarWpm and accuracyStar for that mission.
+
 // ── Keystrokes ───────────────────────────────────────────────────────────────
 
-// elapsedMs is 0-based from Go (performance.now() − raceStartTime).
+// elapsedMs is 0-based from Go.
+// elapsedMs = performance.now() − raceStartTime − totalPausedMs
+// (pausedMs accumulates each time the Escape dialog is open)
 interface KeystrokeEvent {
-  charIndex: number;   // position in passage.text
+  charIndex: number;
   expected: string;
   actual: string;
   correct: boolean;
@@ -137,21 +156,22 @@ interface KeystrokeEvent {
 
 // ── Run storage ──────────────────────────────────────────────────────────────
 
-// Per-key aggregate; full keystroke arrays are discarded after ghost extraction.
 interface KeyStats {
-  key: string;         // the expected character
-  attempts: number;    // times this key was the target
-  errors: number;      // wrong keypresses while this key was target
+  key: string;
+  attempts: number;
+  errors: number;
   totalMs: number;     // sum of inter-keystroke intervals for this key
 }
 
+// Stored for free-race and mission runs only.
+// Placement drive runs are not stored as RunSummary.
 interface RunSummary {
-  id: string;          // uuid
+  id: string;
   passageId: string;
   startedAt: number;   // Unix ms
-  durationMs: number;  // performance.now() delta
-  wpm: number;
-  accuracy: number;    // correct keystrokes / total keystrokes
+  durationMs: number;
+  wpm: number;         // unrounded; display value is Math.round(wpm)
+  accuracy: number;    // unrounded fraction; display value is Math.round(accuracy*100)
   nitroBoosts: number;
   keyStats: KeyStats[];
 }
@@ -159,36 +179,33 @@ interface RunSummary {
 // ── Ghost ────────────────────────────────────────────────────────────────────
 
 // One entry per CORRECT keystroke from the best run.
-// Progress = charIndex + 1 (chars correctly typed so far).
-// Before the first event: progress = 0.
-// After the last event: progress = totalChars (100 %).
+// Progress = charIndex + 1.
+// Before first event: progress = 0. After last event: progress = totalChars.
 interface GhostEvent {
-  charIndex: number;   // 0-based index of the character just typed correctly
-  elapsedMs: number;   // ms from Go
+  charIndex: number;
+  elapsedMs: number;   // ms from Go, excluding paused time
 }
 
 interface Ghost {
   runId: string;
   passageId: string;
-  wpm: number;         // cached for fast best-run comparison
+  wpm: number;         // unrounded; used for best-run comparison
   events: GhostEvent[];
 }
 
 // ── Missions ─────────────────────────────────────────────────────────────────
 
-// Maps each finger name to the keys it is responsible for.
 type FingerMap = Record<
   | 'left-pinky' | 'left-ring' | 'left-middle' | 'left-index' | 'left-thumb'
   | 'right-thumb' | 'right-index' | 'right-middle' | 'right-ring' | 'right-pinky',
   string[]
 >;
 
-// Speed target is derived from player level at runtime; stored as a function
-// of level in MissionDef and resolved when displaying or evaluating.
+// speedStarWpm and accuracyStar are optional overrides; if absent, LevelConfig values are used.
 interface StarTargets {
-  finish: true;                      // always awarded for completing the passage
-  accuracyStar: number;              // e.g. 0.95 = 95 %
-  speedStarByLevel: number[];        // index = level − 1; WPM threshold per level
+  finish: true;
+  accuracyStar?: number;    // override LevelConfig.accuracyStar for this mission
+  speedStarWpm?: number;    // override LevelConfig.speedStarWpm for this mission
 }
 
 interface MissionDef {
@@ -203,20 +220,24 @@ interface MissionDef {
 
 // ── Profiles and progress ────────────────────────────────────────────────────
 
-// No personal data — nickname only.
 interface PlayerProfile {
-  id: string;          // uuid; used in storage key
+  id: string;
   nickname: string;
-  createdAt: number;   // Unix ms
+  createdAt: number;
 }
 
 interface PlayerProgress {
   storageVersion: number;
   profileId: string;
-  level: number;       // 1–10
-  summaries: RunSummary[];                    // capped at 50; oldest evicted first
-  ghosts: Record<string, Ghost>;             // keyed by passageId
+  level: number;                              // 1–10
+  consecutiveThreeStarStreak: number;         // counts only current-band runs; resets on non-3-star current-band run
+  summaries: RunSummary[];                    // capped at 50; free-race and mission runs only
+  ghosts: Record<string, Ghost>;
   missionStars: Record<string, 0 | 1 | 2 | 3>;
+  passageBests: Record<string, {              // not subject to 50-summary cap
+    bestWpm: number;                          // raw; updated when new raw WPM is strictly greater
+    bestStars: 0 | 1 | 2 | 3;               // updated when new stars are strictly greater
+  }>;
   placementComplete: boolean;
 }
 ```
@@ -228,19 +249,36 @@ interface PlayerProgress {
 ### Countdown sequence
 On entering a race the game enters `COUNTDOWN` state. `Countdown.tsx` renders "3 → 2 → 1 → Go" at 1-second intervals.
 
-The `keydown` handler **is attached from the start of COUNTDOWN** so that `preventDefault` suppresses Space, `'`, `/`, and Backspace throughout the overlay. All keystrokes are otherwise ignored for game logic until `Go` fires.
+The `keydown` handler is attached from the moment COUNTDOWN begins. During COUNTDOWN, `Space`, `'`, `/`, and `Backspace` are suppressed via `preventDefault`; all other keystrokes pass through without being scored. `Escape` during COUNTDOWN opens the leave-race dialog (see §5).
 
-`raceStartTime = performance.now()` is set the moment the Go signal fires.
+`raceStartTime = performance.now()` is set when Go fires. Ghost replay also starts at Go.
 
-Ghost replay also starts at Go.
+Under `prefers-reduced-motion: reduce`: numbers appear without a fade animation but the full 3-second wait elapses.
 
-Under `prefers-reduced-motion: reduce`: numbers appear instantly (no fade animation) but the full 3-second wait still elapses, keeping timing consistent.
+The countdown is announced via `aria-live="assertive"`.
 
-The countdown is announced via `aria-live="assertive"` for screen readers.
+### Pause and timing formula
+When the Escape dialog opens, the race clock and ghost replay are paused. `pauseStart = performance.now()` is recorded. When the dialog is dismissed (resume), `totalPausedMs += performance.now() − pauseStart`.
+
+All timing uses:
+```
+elapsedMs = performance.now() − raceStartTime − totalPausedMs
+```
+
+This formula applies to `KeystrokeEvent.elapsedMs`, `GhostEvent.elapsedMs` during recording, and the ghost interpolation clock during replay. The game loop also passes `elapsedMs` (not raw `now`) to the ghost interpolator.
+
+### Escape dialog focus and keyboard behaviour
+When the Escape dialog opens:
+- Initial focus is set programmatically to the **"Stay in race"** button.
+- Focus is **trapped** within the dialog: Tab and Shift+Tab cycle only between its buttons.
+- Pressing **Escape again** while the dialog is open closes it (same as clicking "Stay in race").
+- `Space` and `Enter` activate the focused button.
+- All game-typing keystrokes (`Space`, `'`, `/`, `Backspace`, printable chars) are suppressed or ignored while the dialog is open (they do not `preventDefault` on typing keys so they can activate buttons normally).
+
+If the player dismisses the dialog during COUNTDOWN, the countdown resets to 3 and a fresh `raceStartTime` will be set at the new Go.
 
 ### Timing sources
-- `KeystrokeEvent.elapsedMs = performance.now() − raceStartTime`, captured at handler entry.
-- `raceStartTime` is set at Go, not at first keypress.
+- `KeystrokeEvent.elapsedMs = performance.now() − raceStartTime − totalPausedMs`.
 - RAF `DOMHighResTimeStamp` drives smooth visual interpolation only; never stored in a `KeystrokeEvent` or `GhostEvent`.
 - Frame counts are never used for timing or position.
 
@@ -250,21 +288,19 @@ The countdown is announced via `aria-live="assertive"` for screen readers.
 
 Passages are **single-line** — no newlines, no Enter expected.
 
-The `keydown` handler is attached for the lifetime of the race screen (from COUNTDOWN through FINISHED). Its behaviour depends on state:
+The `keydown` handler is attached from COUNTDOWN through FINISHED.
 
-| Key | During COUNTDOWN | During RACING / STALLED |
-|---|---|---|
-| `Space`, `'`, `/` | `preventDefault`, ignore | `preventDefault`, score |
-| `Backspace` | `preventDefault`, ignore | `preventDefault`, ignore |
-| `Escape` | — | Prompt confirmation; if confirmed, exit race without saving |
-| Printable single-char (`event.key.length === 1`, no Ctrl/Meta) | ignore | score |
-| `event.repeat === true` | ignore | ignore |
-| Lone modifier (`Shift`, `Control`, `Alt`, `Meta`, `CapsLock`, `Tab`) | ignore (pass through) | ignore (pass through) |
-| Anything else | pass through | pass through |
+| Key | COUNTDOWN | RACING / STALLED | Dialog open |
+|---|---|---|---|
+| `Space`, `'`, `/` | `preventDefault`, ignore | `preventDefault`, score | `Space` activates dialog button |
+| `Backspace` | `preventDefault`, ignore | `preventDefault`, ignore | pass through |
+| `Escape` | open leave-race dialog; pause clock | open leave-race dialog; pause clock | — |
+| `Enter` | — | — | activates dialog button |
+| Printable single-char (no Ctrl/Meta) | ignore | score | ignore |
+| `event.repeat === true` | ignore | ignore | ignore |
+| Lone modifier / function key / arrow | pass through | pass through | pass through |
 
-**"Score" means:** record `KeystrokeEvent`, advance car if correct, stall if wrong.
-
-Only keys where `event.key.length === 1` and neither `event.ctrlKey` nor `event.metaKey` is true are scored. This naturally excludes all control characters, function keys, and OS shortcuts.
+**"Score"**: record `KeystrokeEvent`, advance car if correct, stall if wrong.
 
 ---
 
@@ -272,108 +308,130 @@ Only keys where `event.key.length === 1` and neither `event.ctrlKey` nor `event.
 
 ```
          ┌────────────┐
-    ───► │ COUNTDOWN  │  keydown attached; Space/' /Backspace suppressed;
-         │            │  game logic not yet active
-         └─────┬──────┘
+    ───► │ COUNTDOWN  │  keydown attached; Escape → PAUSED_DIALOG
+         └─────┬──────┘  (dismiss during COUNTDOWN → restart countdown from 3)
                │ Go fires; raceStartTime = performance.now()
          ┌─────▼──────┐
-    ┌───►│   RACING   │
-    │    └─────┬──────┘
-    │          │ wrong key
-    │    ┌─────▼──────┐
-    │    │  STALLED   │  car freezes; expected char red + underline
-    │    └─────┬──────┘
-    │          │ correct key   ←── FINISHED also reachable from STALLED
-    └──────────┘
-               │ final char typed correctly (from RACING or STALLED)
+    ┌───►│   RACING   │◄──────────────────────────────┐
+    │    └──┬──────┬──┘                               │
+    │       │      │ Escape                           │ resume
+    │  wrong│ ┌────▼──────┐                           │
+    │   key │ │   PAUSED  │ ──────────────────────────┘
+    │       │ │   _DIALOG │ confirm → exit without save
+    │    ┌──▼─┴──────┐
+    │    │  STALLED  │  car freezes
+    │    └─────┬─────┘
+    └──────────┘ correct key
+               │ final char correct (RACING or STALLED)
          ┌─────▼──────┐
          │  FINISHED  │  → compute RunSummary → ResultsScreen
          └────────────┘
 ```
 
-FINISHED is reached whenever the final character of the passage is typed correctly, regardless of whether the previous state was RACING or STALLED.
+FINISHED is reachable from RACING or STALLED. PAUSED_DIALOG is reachable from COUNTDOWN, RACING, and STALLED; resuming returns to the state that was active before the dialog opened.
 
 **Overlay states (parallel):**
-- `NITRO_ACTIVE` — fires after 5 consecutive error-free words; 1.5 s velocity multiplier on car animation. Visual only.
-- `GHOST_RUNNING` — active when a `Ghost` exists for this passage and the player chose "Race your best".
+- `NITRO_ACTIVE` — fires after 5 consecutive error-free words; 1.5 s velocity multiplier, visual only.
+- `GHOST_RUNNING` — active when the player chose "Race your best" on the pre-race screen.
 
 ---
 
-## 7. Game loop (frame-rate independent)
+## 7. Pre-race screen
+
+Before the countdown begins, a `PreRaceScreen` is shown for the selected passage. It displays:
+- Passage title and first 60 characters as a preview.
+- Best WPM and star count for this passage (from stored summaries), or "—" if never played.
+- **"Start"** button — begins the countdown.
+- **"Race your best"** button — shown only when a `Ghost` exists for this passage; begins the countdown with ghost replay active.
+
+Navigating away from the pre-race screen (back to the passage list) does not start a countdown or create any run record.
+
+---
+
+## 8. Game loop (frame-rate independent)
 
 ```
 GameLoop.start(callback)
   └─ requestAnimationFrame(tick)
        └─ tick(now: DOMHighResTimeStamp)
+            ├─ if paused: skip update, render freeze frame
             ├─ deltaMs = now − lastTime  (capped at 100 ms)
+            ├─ elapsedMs = now − raceStartTime − totalPausedMs
             ├─ callback({ deltaMs, elapsedMs })
-            │    ├─ car Y   = (charProgress / totalChars) × trackHeight
+            │    ├─ car Y   = startY − (charProgress / totalChars) × trackHeight
             │    ├─ ghost Y = interpolate(ghost.events, elapsedMs)
             │    ├─ nitro countdown (deltaMs)
             │    └─ render canvas
             └─ requestAnimationFrame(tick)
 ```
 
-`GameLoop` accepts an injectable `tickFn` for unit tests (no real rAF needed).
+`GameLoop` accepts an injectable `tickFn` for unit tests.
 
 ---
 
-## 8. Ghost recording and replay
+## 9. Ghost recording and replay
 
 ### Progress convention
-Ghost progress at any point in time is `charIndex + 1` — the count of characters correctly typed so far.
+Ghost progress = `charIndex + 1`. Before first event: 0. After last event: `totalChars`. Unit tests cover both boundaries.
 
-- Before the first `GhostEvent`: progress = 0.
-- After the last `GhostEvent`: progress = `totalChars` (100 %).
-- Between two events: linearly interpolate between `(events[i].charIndex + 1)` and `(events[i+1].charIndex + 1)` using `elapsedMs`.
-
-Both boundary cases (progress = 0 and progress = 100 %) are covered by unit tests.
+### elapsedMs in ghost events
+`GhostEvent.elapsedMs` is recorded as `performance.now() − raceStartTime − totalPausedMs` at the moment of each correct keystroke. Paused time is excluded, so ghost replay is faithful to actual typing pace.
 
 ### Recording
-After the run, `ghost.ts` filters the full `KeystrokeEvent[]` to correct-only events and builds `GhostEvent[]`. The ghost is saved only if `run.wpm > existingGhost.wpm` (or no ghost exists). The full `KeystrokeEvent[]` is then discarded; the run is stored as a `RunSummary`.
+After the run, `ghost.ts` filters correct-only `KeystrokeEvent`s and builds `GhostEvent[]`. Ghost is saved when `run.wpm > existingGhost.wpm` (unrounded comparison). Full `KeystrokeEvent[]` is then discarded; run stored as `RunSummary`.
+
+Placement drive runs do not update ghosts.
 
 ### Replay
-Load `Ghost` for this `passageId` before the race. Each frame: interpolate `GhostEvent[]` against `elapsedMs` → ghost `charProgress` → ghost canvas Y.
+Load `Ghost` before the race. Each frame: interpolate `GhostEvent[]` against `elapsedMs` (paused time excluded) → ghost canvas Y.
 
-Ghost car: `globalAlpha = 0.5`, contrasting colour, "(GHOST)" label above sprite.
+Ghost car: `globalAlpha = 0.5`, contrasting colour, "(GHOST)" label.
 
-**Ghost far ahead or behind:** both cars map as `(charProgress / totalChars) × trackHeight` on the same fixed-height canvas and are always visible simultaneously.
-
-### "Race your best" entry point
-When a `Ghost` exists for the selected passage a "Race your best" button is shown on the race screen. When no ghost exists the button is hidden (not disabled).
+**Ghost far ahead or behind:** both cars always visible simultaneously on fixed-height canvas.
 
 ---
 
-## 9. Storage interface and profiles
+## 10. Storage interface and profiles
 
 ```ts
 interface IStorage {
-  // Profile list stored under key `typing-race-v1:profiles`
   listProfiles(): PlayerProfile[];
   createProfile(nickname: string): PlayerProfile;
-  // Deletes the profile AND its PlayerProgress. Requires prior confirmation
-  // from the caller (UI shows a confirmation dialog before calling this).
-  deleteProfile(profileId: string): void;
-
-  // Progress stored under key `typing-race-v1:<profileId>`
+  deleteProfile(profileId: string): void;  // also deletes progress; UI confirms first
   load(profileId: string): PlayerProgress | null;
   save(progress: PlayerProgress): void;
   clear(profileId: string): void;
 }
 ```
 
-### Profile deletion
-`deleteProfile` atomically removes both the profile entry from the profile list and the progress stored under `typing-race-v1:<profileId>`. The UI **must** show a confirmation step before calling it ("Delete profile «nickname»? This cannot be undone."). `IStorage` itself does not confirm — that is the UI's responsibility.
+Profile list stored under `typing-race-v1:profiles`. Progress stored under `typing-race-v1:<profileId>`.
 
-### Safe loading
-`LocalStorage.load()` wraps JSON parsing and all schema access in a `try/catch`. On any parse error, missing field, or type mismatch it returns `null`; the caller creates a fresh `PlayerProgress`. It never throws to the caller.
+`load()` wraps all JSON access in `try/catch`; returns `null` on any error.
 
-### Versioning
-`PlayerProgress.storageVersion` is compared to `CURRENT_VERSION` on load. A chain of migration functions upgrades the shape additively. The key prefix does not change between minor versions.
+`deleteProfile` removes both profile entry and progress atomically. The active profile cannot be deleted (UI enforces this — the delete button is absent from the DOM for the active profile).
 
 ---
 
-## 10. TrackRenderer interface
+## 11. Scoring and star/level evaluation
+
+- **WPM (raw)** = (correct characters ÷ 5) ÷ elapsed minutes (unrounded float).
+- **WPM (displayed)** = `Math.round(rawWpm)`.
+- **Accuracy (raw)** = correct keystrokes ÷ total keystrokes (unrounded fraction).
+- **Accuracy (displayed)** = `Math.round(rawAccuracy × 100)` percent.
+
+**Star checks use displayed (rounded) values:**
+- Speed star: `displayedWpm >= LevelConfig.speedStarWpm` (or mission override).
+- Accuracy star: `displayedAccuracy >= Math.round(threshold × 100)`.
+
+**"New best!" rule:** shown when `run.wpm > passageBests[passageId].bestWpm` (raw comparison). Not shown on first completion of a passage (no previous best exists).
+
+**passageBests:** updated after every free-race and mission run. `bestWpm` replaced when `run.wpm > current.bestWpm`; `bestStars` replaced when `run.stars > current.bestStars`. Not subject to the 50-summary cap. Free-race list and pre-race screen read from this map, not from `summaries`.
+
+**Level-up streak rule (architecture §6):** Only runs on passages in the player's **current level band** increment or reset the streak. Runs on lower-band passages are ignored for streak purposes. `consecutiveThreeStarStreak` is incremented after a 3-star current-band run and reset to 0 after a non-3-star current-band run.
+
+---
+
+## 12. TrackRenderer interface
 
 ```ts
 interface TrackRenderer {
@@ -381,69 +439,59 @@ interface TrackRenderer {
 }
 
 interface TrackRenderOptions {
-  scrollOffset: number;    // decorative parallax only
+  scrollOffset: number;
   canvasWidth: number;
   canvasHeight: number;
 }
 
 const LANE_CENTRE_COLS = 2;
-// Total lane width = (1 + LANE_CENTRE_COLS + 1) × 128 = 512 px at default
 ```
 
-`AsphaltTrackRenderer` column layout:
+`trackHeight` = pixel distance from centre of car at start position to centre of car at finish position. `carY = startY − (charProgress / totalChars) × trackHeight`.
 
-| Column | Straight tile | Finish-line tile |
-|---|---|---|
-| Left edge | `road_asphalt75` | `road_asphalt69` |
-| Centre × N | `road_asphalt85` | `road_asphalt70` |
-| Right edge | `road_asphalt73` | `road_asphalt71` |
+Column layout unchanged from revision 3.
 
-Finish line row: canvas Y = 0. Start line row: canvas Y = `canvasHeight − 128`.
-
-Grass: `land_grass04` fills left and right of the lane. Scenery at fixed positions.
-
-**Seamless tiling verification (Phase 2, task 1):** `AsphaltTrackRenderer` renders a full-height test strip in isolation before any game logic is connected. Developer visually confirms no visible seam between stacked straight tiles.
-
-Under `prefers-reduced-motion: reduce`: `scrollOffset` is ignored; scenery stays fixed; car jumps to computed position each frame.
+Under `prefers-reduced-motion: reduce`: `scrollOffset` ignored; car jumps to position each frame.
 
 ---
 
-## 11. Accessibility
+## 13. Accessibility
 
 | Concern | Approach |
 |---|---|
-| Colour as only signal | Correct/incorrect: colour + underline/bold. Stars: icon + text. Ghost: colour + "(GHOST)" label. |
-| Reduced motion | Countdown numbers appear instantly; track scroll and nitro shake disabled; car jumps to position. |
-| Font size | Passage text ≥ 18 px. Finger guide ≥ 14 px. |
-| Keyboard-only | All screens Tab/Enter navigable. No mouse-only targets. |
-| Contrast | WCAG AA (4.5 : 1) minimum; verified in Phase 6. |
-| Screen reader | Passage in `<p aria-live="polite">`; results in `<dl>`; countdown in `aria-live="assertive"`. |
-| Touch-only devices | Friendly interstitial shown instead of game (see §1). |
+| Colour as only signal | Correct/incorrect: colour + underline/bold. Stars: icon + text. Ghost: colour + label. Heatmap: colour + ms label. |
+| Reduced motion | Countdown instant; track scroll and nitro shake off; car jumps. |
+| Font size | Passage ≥ 18 px; finger guide ≥ 14 px. |
+| Keyboard-only | All screens Tab/Enter navigable. |
+| Contrast | WCAG AA (4.5 : 1); verified Phase 6. |
+| Screen reader | Countdown: `aria-live="assertive"`. Errors: `aria-live="polite"` ("Expected «char»"). Results: `aria-live="polite"` on mount; `<dl>`. Passage text: not a live region. |
+| Touch-only | Dismissible warning with "Continue anyway". |
 
 ---
 
-## 12. Testing strategy
+## 14. Testing strategy
 
 | Layer | Tool | What is tested |
 |---|---|---|
-| `engine/` | Vitest | Typing checker, stall/unstall, FINISHED from STALLED, WPM/accuracy, ghost interpolation (incl. before-first and after-last boundary), mission pass/fail, storage migration |
+| `engine/` | Vitest | Typing checker, stall/unstall, FINISHED from STALLED, WPM/accuracy rounding, ghost interpolation (boundary cases), mission pass/fail, storage migration, pause/resume timing formula |
 | `storage/` | Vitest + in-memory `IStorage` | Versioning, migration, run eviction, corrupt-JSON safe load, profile CRUD, deleteProfile removes progress |
 | `canvas/` | Vitest + jsdom mock | XML atlas parsing, clipping rect maths |
-| React components | Vitest + Testing Library | Countdown keystroke suppression, scoring gating until Go, Escape confirmation, "race your best" visibility, touch-device interstitial |
-| Integration | Manual per phase | Full play-through on Chrome |
+| React components | Vitest + Testing Library | Countdown keystroke suppression, scoring gating until Go, Escape dialog pause/resume/restart, pre-race screen button visibility, results "Level up!" and "New best!" display, touch-device warning |
+| Integration | Manual per phase | Full play-through on Chrome and Edge |
 
 **Key risks:**
 1. rAF unavailable in jsdom — `GameLoop` uses injectable tick.
 2. Atlas XML silent failure — `SpriteSheet` throws on malformed `<SubTexture>`.
-3. Ghost boundary cases (before first / after last event) — explicit unit tests.
+3. Ghost boundary cases — explicit unit tests.
 4. `localStorage` quota — cap 50 summaries; eviction tested.
-5. Corrupt storage crash — `load()` catches all exceptions, returns `null`.
-6. Keys before Go suppressed but not scored — integration-tested.
-7. FINISHED reachable from STALLED — state machine unit-tested.
+5. Corrupt storage — `load()` returns `null`; never throws.
+6. Pause timing accumulated incorrectly across multiple pauses — unit-tested.
+7. FINISHED from STALLED — state machine unit-tested.
+8. Star/level checks using rounded vs. unrounded values — unit-tested for boundary cases.
 
 ---
 
-## 13. Future-compatibility notes
+## 15. Future-compatibility notes
 
 | Future feature | Design provision in v1 |
 |---|---|
